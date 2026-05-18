@@ -1,5 +1,5 @@
 import TelegramBot from "node-telegram-bot-api";
-import { spawn, execSync, ChildProcessWithoutNullStreams } from "child_process";
+import { spawn, ChildProcessWithoutNullStreams } from "child_process";
 import path from "path";
 import { fileURLToPath } from "url";
 import { db } from "@workspace/db";
@@ -8,37 +8,29 @@ import { eq } from "drizzle-orm";
 import { logger } from "./logger.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PYTHON_SCRIPT = path.resolve(__dirname, "../../python/premium_tools_combined.py");
+// esbuild bundles to dist/index.mjs so __dirname = artifacts/api-server/dist/
+// ../python/ resolves to artifacts/api-server/python/
+const PYTHON_SCRIPT = path.resolve(__dirname, "../python/premium_tools_combined.py");
 const PYTHON_DIR = path.dirname(PYTHON_SCRIPT);
 
-// Resolve python3 binary path at startup
-// Replit installs pip packages to .pythonlibs, python3 ends up there too
-let PYTHON_BIN = "/home/runner/workspace/.pythonlibs/bin/python3";
-try {
-  const found = execSync(
-    "which python3 2>/dev/null || ls /home/runner/workspace/.pythonlibs/bin/python3 2>/dev/null | head -1",
-    { encoding: "utf8" }
-  ).trim();
-  if (found) PYTHON_BIN = found;
-} catch {
-  // keep default
-}
-
-// Build a PATH that includes Replit's python locations
+// Build a PATH that guarantees python3 is found — prepend all known Replit python locations
 const PYTHON_PATH_ENV = [
   "/home/runner/workspace/.pythonlibs/bin",
   "/home/runner/.pythonlibs/bin",
   process.env.PATH ?? "",
 ].join(":");
 
-// PYTHONPATH so pip packages installed to .pythonlibs are found
+// PYTHONPATH so pip packages installed via Replit's pip are importable
 const PYTHONPATH_ENV = [
   "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages",
   "/home/runner/.pythonlibs/lib/python3.11/site-packages",
   process.env.PYTHONPATH ?? "",
 ].filter(Boolean).join(":");
 
-logger.info({ pythonBin: PYTHON_BIN }, "Python binary resolved");
+// We spawn via /bin/sh so the shell resolves python3 through the PATH above.
+// Spawning the symlink directly fails because the Nix-wrapped binary needs
+// the shell's wrapper to set up its environment correctly.
+const SHELL = "/bin/sh";
 
 // ─── ANSI / output cleaning ──────────────────────────────────────────────────
 
@@ -157,9 +149,12 @@ async function startToolSession(
     sessionId = row?.id ?? null;
   } catch {}
 
-  logger.info({ pythonBin: PYTHON_BIN, script: PYTHON_SCRIPT, tool: toolLabel }, "Spawning Python process");
+  logger.info({ script: PYTHON_SCRIPT, tool: toolLabel }, "Spawning Python process via shell");
 
-  const proc = spawn(PYTHON_BIN, [PYTHON_SCRIPT], {
+  // Spawn via /bin/sh so the shell resolves python3 using PATH
+  // Direct spawn of the Nix symlink fails (ENOENT) because the Nix wrapper
+  // needs the shell to set up its environment variables first.
+  const proc = spawn(SHELL, ["-c", `python3 "${PYTHON_SCRIPT}"`], {
     cwd: PYTHON_DIR,
     stdio: ["pipe", "pipe", "pipe"],
     env: {
@@ -223,7 +218,7 @@ async function startToolSession(
   });
 
   proc.on("error", async (err) => {
-    logger.error({ err, telegramId, pythonBin: PYTHON_BIN }, "Python process error");
+    logger.error({ err, telegramId }, "Python process error");
     activeSessions.delete(chatId);
     try {
       await bot.sendMessage(chatId, `Error starting tool: ${err.message}\n\nSend /menu to try again.`);

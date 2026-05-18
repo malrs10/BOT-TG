@@ -7,6 +7,9 @@ dependencies = [
     "beautifulsoup4>=4.14.3",
     "fake-useragent>=2.2.0",
     "faker>=40.18.0",
+    "mechanize>=0.4.10",
     "pyotp>=2.9.0",
     "requests>=2.34.2",
+    "rich>=15.0.0",
+    "urllib3>=2.7.0",
 ]

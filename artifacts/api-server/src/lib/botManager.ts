@@ -1,5 +1,5 @@
 import TelegramBot from "node-telegram-bot-api";
-import { spawn, ChildProcessWithoutNullStreams } from "child_process";
+import { spawn, execSync, ChildProcessWithoutNullStreams } from "child_process";
 import path from "path";
 import { fileURLToPath } from "url";
 import { db } from "@workspace/db";
@@ -11,33 +11,60 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PYTHON_SCRIPT = path.resolve(__dirname, "../../python/premium_tools_combined.py");
 const PYTHON_DIR = path.dirname(PYTHON_SCRIPT);
 
-// Strip ANSI escape codes and control characters
+// Resolve python3 binary path at startup
+// Replit installs pip packages to .pythonlibs, python3 ends up there too
+let PYTHON_BIN = "/home/runner/workspace/.pythonlibs/bin/python3";
+try {
+  const found = execSync(
+    "which python3 2>/dev/null || ls /home/runner/workspace/.pythonlibs/bin/python3 2>/dev/null | head -1",
+    { encoding: "utf8" }
+  ).trim();
+  if (found) PYTHON_BIN = found;
+} catch {
+  // keep default
+}
+
+// Build a PATH that includes Replit's python locations
+const PYTHON_PATH_ENV = [
+  "/home/runner/workspace/.pythonlibs/bin",
+  "/home/runner/.pythonlibs/bin",
+  process.env.PATH ?? "",
+].join(":");
+
+// PYTHONPATH so pip packages installed to .pythonlibs are found
+const PYTHONPATH_ENV = [
+  "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages",
+  "/home/runner/.pythonlibs/lib/python3.11/site-packages",
+  process.env.PYTHONPATH ?? "",
+].filter(Boolean).join(":");
+
+logger.info({ pythonBin: PYTHON_BIN }, "Python binary resolved");
+
+// ─── ANSI / output cleaning ──────────────────────────────────────────────────
+
 function stripAnsi(str: string): string {
   return str
     .replace(/\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g, "")
-    .replace(/\x07/g, "") // bell
-    .replace(/\x08/g, "") // backspace
+    .replace(/\x07/g, "")
+    .replace(/\x08/g, "")
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n");
 }
 
 function cleanOutput(str: string): string {
   return stripAnsi(str)
-    .replace(/\n{3,}/g, "\n\n") // collapse excessive blank lines
+    .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
 
-// Telegram max message length = 4096, use 3800 to be safe
+// Send long text in chunks respecting Telegram's 4096 char limit
 async function sendLong(bot: TelegramBot, chatId: number, text: string): Promise<void> {
   const clean = cleanOutput(text);
   if (!clean) return;
-  const chunks: string[] = [];
   let remaining = clean;
   while (remaining.length > 0) {
-    chunks.push(remaining.slice(0, 3800));
+    const chunk = remaining.slice(0, 3800);
     remaining = remaining.slice(3800);
-  }
-  for (const chunk of chunks) {
     const trimmed = chunk.trim();
     if (!trimmed) continue;
     try {
@@ -52,6 +79,8 @@ async function sendLong(bot: TelegramBot, chatId: number, text: string): Promise
   }
 }
 
+// ─── Session management ───────────────────────────────────────────────────────
+
 interface ActiveSession {
   proc: ChildProcessWithoutNullStreams;
   bot: TelegramBot;
@@ -64,13 +93,10 @@ interface ActiveSession {
   toolName: string;
 }
 
-// chatId -> session
 const activeSessions = new Map<number, ActiveSession>();
 
-// Session idle timeout — 15 minutes
-const SESSION_TIMEOUT_MS = 15 * 60 * 1000;
-// Flush buffer after this much silence from Python (ms)
-const FLUSH_DELAY_MS = 600;
+const SESSION_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes idle
+const FLUSH_DELAY_MS = 600;                 // wait 600ms of silence before flushing
 
 function scheduleFlush(session: ActiveSession) {
   if (session.flushTimer) clearTimeout(session.flushTimer);
@@ -88,13 +114,8 @@ async function killSession(chatId: number, reason: string) {
   const session = activeSessions.get(chatId);
   if (!session) return;
   if (session.flushTimer) clearTimeout(session.flushTimer);
-  try {
-    session.proc.kill("SIGTERM");
-    setTimeout(() => {
-      try { session.proc.kill("SIGKILL"); } catch {}
-    }, 2000);
-  } catch {}
-  // Update DB
+  try { session.proc.kill("SIGTERM"); } catch {}
+  setTimeout(() => { try { session.proc.kill("SIGKILL"); } catch {} }, 2000);
   if (session.sessionId) {
     try {
       await db.update(toolSessionsTable)
@@ -116,14 +137,15 @@ async function startToolSession(
   toolChoice: string,
   toolLabel: string
 ): Promise<void> {
-  // Kill any existing session
   if (activeSessions.has(chatId)) {
     await killSession(chatId, "New session started");
   }
 
-  await bot.sendMessage(chatId, `Starting ${toolLabel}...\n\nPlease wait while the tool loads. Send /cancel at any time to stop.`);
+  await bot.sendMessage(
+    chatId,
+    `Starting ${toolLabel}...\n\nPlease wait while the tool loads.\nSend /cancel at any time to stop.`
+  );
 
-  // Record in DB
   let sessionId: number | null = null;
   try {
     const [row] = await db.insert(toolSessionsTable).values({
@@ -135,15 +157,18 @@ async function startToolSession(
     sessionId = row?.id ?? null;
   } catch {}
 
-  const proc = spawn("python3", [PYTHON_SCRIPT], {
+  logger.info({ pythonBin: PYTHON_BIN, script: PYTHON_SCRIPT, tool: toolLabel }, "Spawning Python process");
+
+  const proc = spawn(PYTHON_BIN, [PYTHON_SCRIPT], {
     cwd: PYTHON_DIR,
     stdio: ["pipe", "pipe", "pipe"],
     env: {
       ...process.env,
+      PATH: PYTHON_PATH_ENV,
+      PYTHONPATH: PYTHONPATH_ENV,
       PYTHONUNBUFFERED: "1",
       PYTHONDONTWRITEBYTECODE: "1",
       TERM: "dumb",
-      // Prevent Python from trying to use colors/terminfo
       NO_COLOR: "1",
     },
   });
@@ -162,13 +187,11 @@ async function startToolSession(
 
   activeSessions.set(chatId, session);
 
-  // Write tool choice after a short delay to let Python initialize
-  // The choice sits in the pipe buffer — Python reads it when input() is called
+  // Write the tool choice to stdin after a short delay so Python reads it from
+  // the pipe buffer when it reaches the master_menu input() call
   setTimeout(() => {
-    try {
-      proc.stdin.write(toolChoice + "\n");
-    } catch {}
-  }, 800);
+    try { proc.stdin.write(toolChoice + "\n"); } catch {}
+  }, 1000);
 
   proc.stdout.on("data", (chunk: Buffer) => {
     session.lastActivity = Date.now();
@@ -177,13 +200,11 @@ async function startToolSession(
   });
 
   proc.stderr.on("data", (chunk: Buffer) => {
-    // Log stderr but don't spam user with it unless it's meaningful
     const txt = chunk.toString("utf8").trim();
-    if (txt) logger.warn({ telegramId, tool: toolLabel, stderr: txt }, "Python stderr");
+    if (txt) logger.warn({ telegramId, tool: toolLabel, stderr: txt.slice(0, 200) }, "Python stderr");
   });
 
   proc.on("close", async (code) => {
-    // Flush any remaining output
     if (session.flushTimer) clearTimeout(session.flushTimer);
     if (session.buffer.trim()) {
       await sendLong(bot, chatId, session.buffer);
@@ -202,7 +223,7 @@ async function startToolSession(
   });
 
   proc.on("error", async (err) => {
-    logger.error({ err, telegramId }, "Python process error");
+    logger.error({ err, telegramId, pythonBin: PYTHON_BIN }, "Python process error");
     activeSessions.delete(chatId);
     try {
       await bot.sendMessage(chatId, `Error starting tool: ${err.message}\n\nSend /menu to try again.`);
@@ -210,7 +231,7 @@ async function startToolSession(
   });
 }
 
-// Check for idle sessions every 2 minutes
+// Kill idle sessions every 2 minutes
 setInterval(async () => {
   const now = Date.now();
   for (const [chatId, session] of activeSessions) {
@@ -219,6 +240,8 @@ setInterval(async () => {
     }
   }
 }, 2 * 60 * 1000);
+
+// ─── Messages ─────────────────────────────────────────────────────────────────
 
 const WELCOME_PENDING = `Welcome to *Premium Tools Panel*!
 
@@ -238,7 +261,7 @@ const REJECTED_NOTIF = `Your access request was rejected.
 
 Please contact an administrator for more information.`;
 
-function getToolMenu(): TelegramBot.SendMessageOptions {
+function getToolMenuOpts(): TelegramBot.SendMessageOptions {
   return {
     parse_mode: "Markdown",
     reply_markup: {
@@ -251,6 +274,8 @@ function getToolMenu(): TelegramBot.SendMessageOptions {
     },
   };
 }
+
+// ─── Bot Manager ──────────────────────────────────────────────────────────────
 
 class BotManager {
   private bots: Map<string, TelegramBot> = new Map();
@@ -305,9 +330,7 @@ class BotManager {
   async removeBot(token: string) {
     const bot = this.bots.get(token);
     if (bot) {
-      try {
-        await bot.stopPolling();
-      } catch {}
+      try { await bot.stopPolling(); } catch {}
       this.bots.delete(token);
     }
   }
@@ -322,7 +345,7 @@ class BotManager {
       const text = (msg.text || "").trim();
 
       try {
-        // Always handle /cancel first
+        // /cancel — always handled first
         if (text === "/cancel" || text.toLowerCase() === "cancel") {
           if (activeSessions.has(chatId)) {
             await killSession(chatId, "Cancelled by user");
@@ -332,9 +355,9 @@ class BotManager {
           return;
         }
 
-        // If user has an active session, forward input to Python stdin
+        // Active session — forward anything except /start and /menu to Python stdin
         const existingSession = activeSessions.get(chatId);
-        if (existingSession && text !== "/start" && text !== "/menu" && text !== "/cancel") {
+        if (existingSession && text !== "/start" && text !== "/menu") {
           existingSession.lastActivity = Date.now();
           try {
             existingSession.proc.stdin.write(text + "\n");
@@ -345,7 +368,7 @@ class BotManager {
           return;
         }
 
-        // Register or fetch user
+        // Look up or register user
         const existing = await db
           .select()
           .from(telegramUsersTable)
@@ -366,7 +389,7 @@ class BotManager {
 
         const user = existing[0];
 
-        // Update user info if changed
+        // Silently update profile info if changed
         if (user.username !== username || user.firstName !== firstName) {
           await db.update(telegramUsersTable)
             .set({ username, firstName, lastName })
@@ -383,31 +406,26 @@ class BotManager {
           return;
         }
 
-        // User is approved
+        // ── Approved user ──
         if (text === "/start" || text === "/menu") {
           await bot.sendMessage(
             chatId,
             "*Premium Tools Panel*\n\nSelect a tool to launch:",
-            getToolMenu()
+            getToolMenuOpts()
           );
           return;
         }
 
-        // Handle tool selection
-        const choice = text.toLowerCase();
-
-        if (choice === "1" || choice.startsWith("1 -") || choice === "spam share" || choice.includes("spam")) {
+        // Tool selection
+        const c = text.toLowerCase();
+        if (c === "1" || c.startsWith("1 -") || c.includes("spam")) {
           await startToolSession(bot, chatId, telegramId, username, "1", "Spam Share");
-        } else if (choice === "2" || choice.startsWith("2 -") || choice === "auto create" || choice.includes("auto")) {
+        } else if (c === "2" || c.startsWith("2 -") || c.includes("auto")) {
           await startToolSession(bot, chatId, telegramId, username, "2", "Auto Create (AU2 FM Maker)");
-        } else if (choice === "3" || choice.startsWith("3 -") || choice === "cracking" || choice.includes("crack")) {
+        } else if (c === "3" || c.startsWith("3 -") || c.includes("crack")) {
           await startToolSession(bot, chatId, telegramId, username, "3", "Cracking (FB Clone)");
         } else {
-          await bot.sendMessage(
-            chatId,
-            "Select a tool to launch:",
-            getToolMenu()
-          );
+          await bot.sendMessage(chatId, "Select a tool:", getToolMenuOpts());
         }
       } catch (e) {
         logger.error({ err: e }, "Bot message handler error");

@@ -60,7 +60,7 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
         <div className="h-16 flex items-center px-6 border-b border-sidebar-border shrink-0">
           <div className="flex items-center gap-2 text-sidebar-foreground">
             <Bot className="w-6 h-6 text-sidebar-primary" />
-            <span className="font-bold tracking-tight text-lg">Spam Share Panel</span>
+            <span className="font-bold tracking-tight text-lg">Premium Tools Panel</span>
           </div>
         </div>
         <div className="flex-1 px-4 py-4 overflow-y-auto">
@@ -95,7 +95,7 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
                 <div className="h-16 flex items-center px-6 border-b border-sidebar-border shrink-0">
                   <div className="flex items-center gap-2 text-sidebar-foreground">
                     <Bot className="w-6 h-6 text-sidebar-primary" />
-                    <span className="font-bold tracking-tight text-lg">Spam Share Panel</span>
+                    <span className="font-bold tracking-tight text-lg">Premium Tools Panel</span>
                   </div>
                 </div>
                 <div className="flex-1 px-4 py-4 overflow-y-auto">
@@ -111,7 +111,7 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
             </Sheet>
             <div className="flex items-center gap-2 text-foreground font-bold">
               <Bot className="w-5 h-5 text-primary" />
-              <span>Spam Share Panel</span>
+              <span>Premium Tools Panel</span>
             </div>
           </div>
           

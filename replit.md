@@ -51,10 +51,12 @@ A Telegram bot management platform where admins manage multiple bots and approve
 
 ## User preferences
 
-- App name: "Spam Share Panel" (not "Nika Sharer")
+- App name: "Premium Tools Panel" (not "Spam Share Panel", not "Nika Sharer")
 - Admin credentials: username=admin, password=admin098
+- Python tools run ONLY through the Telegram bot — website is admin-only (approve/reject users, manage bots)
 - Python tools must remain untouched — all logic/flow preserved
 - No emojis in UI
+- Bot must stay alive always — self-ping keepalive in app.ts every 4 minutes
 
 ## Deployment
 

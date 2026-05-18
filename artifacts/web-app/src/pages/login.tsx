@@ -61,8 +61,8 @@ export default function Login() {
           <div className="w-12 h-12 bg-primary text-primary-foreground rounded-xl flex items-center justify-center shadow-lg">
             <Bot className="w-6 h-6" />
           </div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground">Spam Share Panel</h1>
-          <p className="text-sm text-muted-foreground">Sign in to manage your automated bots</p>
+          <h1 className="text-2xl font-bold tracking-tight text-foreground">Premium Tools Panel</h1>
+          <p className="text-sm text-muted-foreground">Sign in to manage your bots and users</p>
         </div>
 
         <Card className="border-border shadow-xl shadow-black/5">

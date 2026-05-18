@@ -13,7 +13,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PYTHON_SCRIPT = path.resolve(__dirname, "../python/premium_tools_combined.py");
 const PYTHON_DIR = path.dirname(PYTHON_SCRIPT);
 
-// Build a PATH that guarantees python3 is found — prepend all known Replit python locations
+// Build a PATH that guarantees python3 is found
 const PYTHON_PATH_ENV = [
   "/home/runner/workspace/.pythonlibs/bin",
   "/home/runner/.pythonlibs/bin",
@@ -27,9 +27,6 @@ const PYTHONPATH_ENV = [
   process.env.PYTHONPATH ?? "",
 ].filter(Boolean).join(":");
 
-// We spawn via /bin/sh so the shell resolves python3 through the PATH above.
-// Spawning the symlink directly fails because the Nix-wrapped binary needs
-// the shell's wrapper to set up its environment correctly.
 const SHELL = "/bin/sh";
 
 // ─── ANSI / output cleaning ──────────────────────────────────────────────────
@@ -85,6 +82,7 @@ interface ActiveSession {
   toolName: string;
 }
 
+// Key: chatId — one session per user regardless of which bot they use
 const activeSessions = new Map<number, ActiveSession>();
 
 const SESSION_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes idle
@@ -106,6 +104,10 @@ async function killSession(chatId: number, reason: string) {
   const session = activeSessions.get(chatId);
   if (!session) return;
   if (session.flushTimer) clearTimeout(session.flushTimer);
+  // Flush any remaining buffer before killing
+  if (session.buffer.trim()) {
+    try { await sendLong(session.bot, session.chatId, session.buffer); } catch {}
+  }
   try { session.proc.kill("SIGTERM"); } catch {}
   setTimeout(() => { try { session.proc.kill("SIGKILL"); } catch {} }, 2000);
   if (session.sessionId) {
@@ -117,7 +119,11 @@ async function killSession(chatId: number, reason: string) {
   }
   activeSessions.delete(chatId);
   try {
-    await session.bot.sendMessage(chatId, `Session ended: ${reason}\n\nSend /menu to start again.`);
+    await session.bot.sendMessage(
+      chatId,
+      `Session stopped.\n\nReason: ${reason}\n\nSend /menu to start again.`,
+      getToolMenuOpts()
+    );
   } catch {}
 }
 
@@ -135,7 +141,7 @@ async function startToolSession(
 
   await bot.sendMessage(
     chatId,
-    `Starting ${toolLabel}...\n\nPlease wait while the tool loads.\nSend /cancel at any time to stop.`
+    `Starting ${toolLabel}...\n\nPlease wait while the tool loads.\nSend /stop or /cancel at any time to stop.`
   );
 
   let sessionId: number | null = null;
@@ -151,9 +157,6 @@ async function startToolSession(
 
   logger.info({ script: PYTHON_SCRIPT, tool: toolLabel }, "Spawning Python process via shell");
 
-  // Spawn via /bin/sh so the shell resolves python3 using PATH
-  // Direct spawn of the Nix symlink fails (ENOENT) because the Nix wrapper
-  // needs the shell to set up its environment variables first.
   const proc = spawn(SHELL, ["-c", `python3 "${PYTHON_SCRIPT}"`], {
     cwd: PYTHON_DIR,
     stdio: ["pipe", "pipe", "pipe"],
@@ -182,8 +185,8 @@ async function startToolSession(
 
   activeSessions.set(chatId, session);
 
-  // Write the tool choice to stdin after a short delay so Python reads it from
-  // the pipe buffer when it reaches the master_menu input() call
+  // Write the tool choice to stdin after a short delay so Python reads it
+  // from the pipe buffer when it reaches the master_menu input() call
   setTimeout(() => {
     try { proc.stdin.write(toolChoice + "\n"); } catch {}
   }, 1000);
@@ -213,7 +216,7 @@ async function startToolSession(
     }
     activeSessions.delete(chatId);
     try {
-      await bot.sendMessage(chatId, `Tool session ended.\n\nSend /menu to start again.`);
+      await bot.sendMessage(chatId, `Tool session ended.\n\nSend /menu to start again.`, getToolMenuOpts());
     } catch {}
   });
 
@@ -221,7 +224,7 @@ async function startToolSession(
     logger.error({ err, telegramId }, "Python process error");
     activeSessions.delete(chatId);
     try {
-      await bot.sendMessage(chatId, `Error starting tool: ${err.message}\n\nSend /menu to try again.`);
+      await bot.sendMessage(chatId, `Error starting tool: ${err.message}\n\nSend /menu to try again.`, getToolMenuOpts());
     } catch {}
   });
 }
@@ -231,7 +234,7 @@ setInterval(async () => {
   const now = Date.now();
   for (const [chatId, session] of activeSessions) {
     if (now - session.lastActivity > SESSION_TIMEOUT_MS) {
-      await killSession(chatId, "Session timed out due to inactivity");
+      await killSession(chatId, "Timed out due to inactivity");
     }
   }
 }, 2 * 60 * 1000);
@@ -262,7 +265,7 @@ function getToolMenuOpts(): TelegramBot.SendMessageOptions {
     reply_markup: {
       keyboard: [
         [{ text: "1 - Spam Share" }, { text: "2 - Auto Create" }],
-        [{ text: "3 - Cracking" }, { text: "/cancel" }],
+        [{ text: "3 - Cracking" }, { text: "/stop" }],
       ],
       resize_keyboard: true,
       one_time_keyboard: false,
@@ -272,8 +275,18 @@ function getToolMenuOpts(): TelegramBot.SendMessageOptions {
 
 // ─── Bot Manager ──────────────────────────────────────────────────────────────
 
+interface BotEntry {
+  bot: TelegramBot;
+  name: string;
+  token: string;
+  restartTimer: NodeJS.Timeout | null;
+  restartAttempts: number;
+}
+
 class BotManager {
-  private bots: Map<string, TelegramBot> = new Map();
+  // Both maps are kept in sync: token → entry and name → entry
+  private byToken: Map<string, BotEntry> = new Map();
+  private byName: Map<string, BotEntry> = new Map();
 
   async initialize() {
     const activeBots = await db
@@ -305,7 +318,16 @@ class BotManager {
   }
 
   async addBot(token: string, name: string) {
-    if (this.bots.has(token)) return;
+    if (this.byToken.has(token)) return;
+
+    const entry: BotEntry = {
+      bot: null as unknown as TelegramBot,
+      name,
+      token,
+      restartTimer: null,
+      restartAttempts: 0,
+    };
+
     try {
       const bot = new TelegramBot(token, {
         polling: {
@@ -314,8 +336,10 @@ class BotManager {
           params: { timeout: 10 },
         },
       });
-      this.setupHandlers(bot, name);
-      this.bots.set(token, bot);
+      entry.bot = bot;
+      this.byToken.set(token, entry);
+      this.byName.set(name, entry);
+      this.setupHandlers(entry);
       logger.info({ botName: name }, "Bot started polling");
     } catch (e) {
       logger.error({ err: e, botName: name }, "Failed to start bot");
@@ -323,14 +347,49 @@ class BotManager {
   }
 
   async removeBot(token: string) {
-    const bot = this.bots.get(token);
-    if (bot) {
-      try { await bot.stopPolling(); } catch {}
-      this.bots.delete(token);
+    const entry = this.byToken.get(token);
+    if (entry) {
+      if (entry.restartTimer) clearTimeout(entry.restartTimer);
+      try { await entry.bot.stopPolling(); } catch {}
+      this.byToken.delete(token);
+      this.byName.delete(entry.name);
     }
   }
 
-  private setupHandlers(bot: TelegramBot, botName: string) {
+  private scheduleRestart(entry: BotEntry) {
+    if (entry.restartTimer) return; // already scheduled
+    const delay = Math.min(5000 * Math.pow(2, entry.restartAttempts), 5 * 60 * 1000); // max 5 min
+    entry.restartAttempts++;
+    logger.warn({ botName: entry.name, delayMs: delay, attempt: entry.restartAttempts }, "Scheduling bot restart");
+    entry.restartTimer = setTimeout(async () => {
+      entry.restartTimer = null;
+      if (!this.byToken.has(entry.token)) return; // was removed by admin
+      try {
+        await entry.bot.stopPolling();
+      } catch {}
+      try {
+        const bot = new TelegramBot(entry.token, {
+          polling: {
+            interval: 300,
+            autoStart: true,
+            params: { timeout: 10 },
+          },
+        });
+        entry.bot = bot;
+        // Update the reference in the entry stored in maps (same object)
+        this.setupHandlers(entry);
+        entry.restartAttempts = 0;
+        logger.info({ botName: entry.name }, "Bot restarted successfully");
+      } catch (e) {
+        logger.error({ err: e, botName: entry.name }, "Bot restart failed, will retry");
+        this.scheduleRestart(entry);
+      }
+    }, delay);
+  }
+
+  private setupHandlers(entry: BotEntry) {
+    const { bot, name: botName } = entry;
+
     bot.on("message", async (msg) => {
       const chatId = msg.chat.id;
       const telegramId = String(msg.from?.id || chatId);
@@ -339,13 +398,21 @@ class BotManager {
       const lastName = msg.from?.last_name || null;
       const text = (msg.text || "").trim();
 
+      // Reset restart counter on successful message
+      entry.restartAttempts = 0;
+
       try {
-        // /cancel — always handled first
-        if (text === "/cancel" || text.toLowerCase() === "cancel") {
+        // /stop and /cancel — always handled first, kill active session
+        if (
+          text === "/stop" ||
+          text === "/cancel" ||
+          text.toLowerCase() === "stop" ||
+          text.toLowerCase() === "cancel"
+        ) {
           if (activeSessions.has(chatId)) {
-            await killSession(chatId, "Cancelled by user");
+            await killSession(chatId, "Stopped by user");
           } else {
-            await bot.sendMessage(chatId, "No active session to cancel.");
+            await bot.sendMessage(chatId, "No active session to stop.", getToolMenuOpts());
           }
           return;
         }
@@ -427,28 +494,72 @@ class BotManager {
       }
     });
 
-    bot.on("polling_error", (err) => {
-      logger.error({ err }, "Bot polling error — will auto-retry");
+    bot.on("polling_error", (err: any) => {
+      const is409 = err?.code === "ETELEGRAM" && err?.response?.statusCode === 409;
+      if (is409) {
+        // 409 = another instance of the same bot is already polling (e.g. dev + prod running together).
+        // Back off and let the other instance win; we'll retry in case it stops.
+        logger.warn({ botName }, "Bot 409 conflict — another instance running, will retry in 60s");
+        if (!entry.restartTimer) {
+          entry.restartTimer = setTimeout(async () => {
+            entry.restartTimer = null;
+            if (!this.byToken.has(entry.token)) return;
+            try { await entry.bot.stopPolling(); } catch {}
+            try { await entry.bot.startPolling(); } catch {}
+          }, 60 * 1000);
+        }
+      } else {
+        logger.error({ err, botName }, "Bot polling error — scheduling restart");
+        this.scheduleRestart(entry);
+      }
     });
 
     bot.on("error", (err) => {
-      logger.error({ err }, "Bot error");
+      logger.error({ err, botName }, "Bot error");
     });
   }
 
-  async notifyUserApproved(telegramId: string) {
-    for (const [, bot] of this.bots) {
+  // Send approval notification via the exact bot the user came from.
+  // Falls back to trying all bots if the original bot isn't found.
+  async notifyUserApproved(telegramId: string, userBotName?: string | null) {
+    const chatIdNum = parseInt(telegramId);
+    if (isNaN(chatIdNum)) return;
+
+    // Try the specific bot first
+    if (userBotName) {
+      const entry = this.byName.get(userBotName);
+      if (entry) {
+        try {
+          await entry.bot.sendMessage(chatIdNum, APPROVED_NOTIF, { parse_mode: "Markdown" });
+          return;
+        } catch {}
+      }
+    }
+    // Fallback: try any active bot
+    for (const [, entry] of this.byToken) {
       try {
-        await bot.sendMessage(parseInt(telegramId), APPROVED_NOTIF, { parse_mode: "Markdown" });
+        await entry.bot.sendMessage(chatIdNum, APPROVED_NOTIF, { parse_mode: "Markdown" });
         return;
       } catch {}
     }
   }
 
-  async notifyUserRejected(telegramId: string) {
-    for (const [, bot] of this.bots) {
+  async notifyUserRejected(telegramId: string, userBotName?: string | null) {
+    const chatIdNum = parseInt(telegramId);
+    if (isNaN(chatIdNum)) return;
+
+    if (userBotName) {
+      const entry = this.byName.get(userBotName);
+      if (entry) {
+        try {
+          await entry.bot.sendMessage(chatIdNum, REJECTED_NOTIF, { parse_mode: "Markdown" });
+          return;
+        } catch {}
+      }
+    }
+    for (const [, entry] of this.byToken) {
       try {
-        await bot.sendMessage(parseInt(telegramId), REJECTED_NOTIF, { parse_mode: "Markdown" });
+        await entry.bot.sendMessage(chatIdNum, REJECTED_NOTIF, { parse_mode: "Markdown" });
         return;
       } catch {}
     }

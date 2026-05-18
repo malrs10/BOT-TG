@@ -8,6 +8,10 @@ import { initBotManager } from "./lib/botManager.js";
 
 const app: Express = express();
 
+// Trust the first hop (Replit's reverse proxy) so req.secure is correct
+// and session cookies with secure:true are actually sent in production.
+app.set("trust proxy", 1);
+
 app.use(
   pinoHttp({
     logger,
@@ -54,16 +58,20 @@ app.use(express.urlencoded({ extended: true }));
 
 const sessionSecret = process.env.SESSION_SECRET || "premium-tools-secret-key-change-in-prod";
 
+const isProduction = process.env.NODE_ENV === "production";
+
 app.use(
   session({
     secret: sessionSecret,
     resave: false,
     saveUninitialized: false,
     cookie: {
-      secure: process.env.NODE_ENV === "production",
+      secure: isProduction,
       httpOnly: true,
       maxAge: 24 * 60 * 60 * 1000,
-      sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
+      // Same domain in Replit (path-based routing), lax is correct and avoids
+      // the browser blocking sameSite:"none" on older clients.
+      sameSite: isProduction ? "lax" : "lax",
     },
   }),
 );
@@ -75,16 +83,34 @@ initBotManager().catch((err) => {
   logger.error({ err }, "Failed to initialize bot manager");
 });
 
-// Self-ping keepalive — prevents sleeping on free-tier hosts
-// Pings every 4 minutes to keep the server alive
-if (process.env.NODE_ENV !== "production") {
-  const SELF_PING_INTERVAL = 4 * 60 * 1000; // 4 minutes
+// Self-ping keepalive — keeps server alive on free-tier hosts.
+// Runs in all environments so the deployed server also stays alive.
+const SELF_PING_INTERVAL = 4 * 60 * 1000; // 4 minutes
+
+function startKeepalive() {
+  const port = process.env.PORT || 8080;
+
+  // In production, prefer to ping via the public domain if available.
+  const publicDomain = process.env.REPLIT_DOMAINS
+    ? process.env.REPLIT_DOMAINS.split(",")[0]?.trim()
+    : null;
+
+  const pingUrl = publicDomain
+    ? `https://${publicDomain}/api/healthz`
+    : `http://localhost:${port}/api/healthz`;
+
   setInterval(() => {
-    const port = process.env.PORT || 8080;
-    fetch(`http://localhost:${port}/api/healthz`)
-      .then(() => logger.debug("Self-ping OK"))
-      .catch(() => {}); // silent fail — server might still be starting
+    fetch(pingUrl)
+      .then(() => logger.debug({ url: pingUrl }, "Keepalive ping OK"))
+      .catch(() => {
+        // Fallback to local if public domain fails
+        fetch(`http://localhost:${port}/api/healthz`).catch(() => {});
+      });
   }, SELF_PING_INTERVAL);
+
+  logger.info({ pingUrl, intervalMs: SELF_PING_INTERVAL }, "Keepalive started");
 }
+
+startKeepalive();
 
 export default app;

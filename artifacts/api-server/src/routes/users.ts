@@ -63,10 +63,10 @@ router.put("/:id/approve", async (req, res) => {
     .returning();
   if (!user) return res.status(404).json({ error: "User not found" });
 
-  // Notify user via bot
+  // Notify user via the specific bot they registered through
   try {
     const botManager = getBotManager();
-    await botManager.notifyUserApproved(user.telegramId);
+    await botManager.notifyUserApproved(user.telegramId, user.botName);
   } catch (e) {
     // non-fatal
   }
@@ -93,10 +93,10 @@ router.put("/:id/reject", async (req, res) => {
     .returning();
   if (!user) return res.status(404).json({ error: "User not found" });
 
-  // Notify user via bot
+  // Notify user via the specific bot they registered through
   try {
     const botManager = getBotManager();
-    await botManager.notifyUserRejected(user.telegramId);
+    await botManager.notifyUserRejected(user.telegramId, user.botName);
   } catch (e) {
     // non-fatal
   }

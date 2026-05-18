@@ -1,22 +1,31 @@
 openapi: 3.1.0
 info:
-  # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: Spam Share Bot Panel API
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
     description: Health operations
+  - name: auth
+    description: Authentication
+  - name: users
+    description: Telegram user management
+  - name: bots
+    description: Telegram bot management
+  - name: dashboard
+    description: Dashboard stats
+  - name: tools
+    description: Python tool execution
+
 paths:
   /healthz:
     get:
       operationId: healthCheck
       tags: [health]
       summary: Health check
-      description: Returns server health status
       responses:
         "200":
           description: Healthy
@@ -24,6 +33,261 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  /auth/login:
+    post:
+      operationId: adminLogin
+      tags: [auth]
+      summary: Admin login
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginInput"
+      responses:
+        "200":
+          description: Login successful
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "401":
+          description: Invalid credentials
+
+  /auth/logout:
+    post:
+      operationId: adminLogout
+      tags: [auth]
+      summary: Admin logout
+      responses:
+        "200":
+          description: Logged out
+
+  /auth/me:
+    get:
+      operationId: getMe
+      tags: [auth]
+      summary: Get current admin info
+      responses:
+        "200":
+          description: Current admin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminInfo"
+        "401":
+          description: Not authenticated
+
+  /users:
+    get:
+      operationId: listUsers
+      tags: [users]
+      summary: List all Telegram users
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [pending, approved, rejected]
+      responses:
+        "200":
+          description: User list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TelegramUser"
+
+  /users/{id}:
+    get:
+      operationId: getUser
+      tags: [users]
+      summary: Get a specific user
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: User details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TelegramUser"
+        "404":
+          description: User not found
+
+    delete:
+      operationId: deleteUser
+      tags: [users]
+      summary: Delete a user
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Deleted
+
+  /users/{id}/approve:
+    put:
+      operationId: approveUser
+      tags: [users]
+      summary: Approve a pending user
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: User approved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TelegramUser"
+
+  /users/{id}/reject:
+    put:
+      operationId: rejectUser
+      tags: [users]
+      summary: Reject a pending user
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: User rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TelegramUser"
+
+  /bots:
+    get:
+      operationId: listBots
+      tags: [bots]
+      summary: List all bots
+      responses:
+        "200":
+          description: Bot list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TelegramBot"
+
+    post:
+      operationId: createBot
+      tags: [bots]
+      summary: Add a new bot
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BotInput"
+      responses:
+        "201":
+          description: Bot created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TelegramBot"
+
+  /bots/{id}:
+    delete:
+      operationId: deleteBot
+      tags: [bots]
+      summary: Remove a bot
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Deleted
+
+  /bots/{id}/toggle:
+    put:
+      operationId: toggleBot
+      tags: [bots]
+      summary: Toggle bot active/inactive
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Bot toggled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TelegramBot"
+
+  /dashboard/stats:
+    get:
+      operationId: getDashboardStats
+      tags: [dashboard]
+      summary: Get overall dashboard statistics
+      responses:
+        "200":
+          description: Dashboard stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DashboardStats"
+
+  /tools/sessions:
+    get:
+      operationId: listToolSessions
+      tags: [tools]
+      summary: List tool execution sessions
+      responses:
+        "200":
+          description: Session list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ToolSession"
+
+  /tools/execute:
+    post:
+      operationId: executeTool
+      tags: [tools]
+      summary: Execute a Python tool
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ToolExecuteInput"
+      responses:
+        "200":
+          description: Tool started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ToolSession"
+
 components:
   schemas:
     HealthStatus:
@@ -31,6 +295,128 @@ components:
       properties:
         status:
           type: string
-      required:
-        - status
+      required: [status]
 
+    LoginInput:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+
+    AuthResponse:
+      type: object
+      required: [success, username]
+      properties:
+        success:
+          type: boolean
+        username:
+          type: string
+
+    AdminInfo:
+      type: object
+      required: [username]
+      properties:
+        username:
+          type: string
+
+    TelegramUser:
+      type: object
+      required: [id, telegramId, status, createdAt]
+      properties:
+        id:
+          type: integer
+        telegramId:
+          type: string
+        username:
+          type: ["string", "null"]
+        firstName:
+          type: ["string", "null"]
+        lastName:
+          type: ["string", "null"]
+        status:
+          type: string
+          enum: [pending, approved, rejected]
+        createdAt:
+          type: string
+        approvedAt:
+          type: ["string", "null"]
+        botName:
+          type: ["string", "null"]
+
+    TelegramBot:
+      type: object
+      required: [id, name, token, active, createdAt]
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        token:
+          type: string
+        active:
+          type: boolean
+        createdAt:
+          type: string
+        userCount:
+          type: integer
+
+    BotInput:
+      type: object
+      required: [token]
+      properties:
+        token:
+          type: string
+        name:
+          type: string
+
+    DashboardStats:
+      type: object
+      required: [totalUsers, pendingUsers, approvedUsers, rejectedUsers, activeBots, totalBots, recentSessions]
+      properties:
+        totalUsers:
+          type: integer
+        pendingUsers:
+          type: integer
+        approvedUsers:
+          type: integer
+        rejectedUsers:
+          type: integer
+        activeBots:
+          type: integer
+        totalBots:
+          type: integer
+        recentSessions:
+          type: integer
+
+    ToolSession:
+      type: object
+      required: [id, toolName, status, createdAt]
+      properties:
+        id:
+          type: integer
+        telegramId:
+          type: ["string", "null"]
+        username:
+          type: ["string", "null"]
+        toolName:
+          type: string
+        status:
+          type: string
+          enum: [running, completed, failed]
+        createdAt:
+          type: string
+
+    ToolExecuteInput:
+      type: object
+      required: [toolName, telegramId]
+      properties:
+        toolName:
+          type: string
+          enum: [au2_fm_maker, fb_clone, spam_share]
+        telegramId:
+          type: string
+        params:
+          type: object

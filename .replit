@@ -18,3 +18,14 @@ expertMode = true
 [postMerge]
 path = "scripts/post-merge.sh"
 timeoutMs = 20000
+
+[userenv]
+
+[userenv.shared]
+TELEGRAM_BOT_TOKEN = "8628734415:AAEHSsobdXZ_kGjUC7VdqDE2csSFZp7gPvw"
+ADMIN_USERNAME = "admin"
+ADMIN_PASSWORD = "admin098"
+
+[[ports]]
+localPort = 8080
+externalPort = 80

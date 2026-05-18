@@ -1,0 +1,50 @@
+services:
+  - type: web
+    name: spam-share-api
+    env: node
+    region: oregon
+    plan: free
+    rootDir: .
+    buildCommand: npm install -g pnpm && pnpm install && pnpm --filter @workspace/db run push && pnpm --filter @workspace/api-server run build
+    startCommand: node --enable-source-maps ./artifacts/api-server/dist/index.mjs
+    healthCheckPath: /api/healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 10000
+      - key: DATABASE_URL
+        fromDatabase:
+          name: spam-share-db
+          property: connectionString
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: ADMIN_USERNAME
+        value: admin
+      - key: ADMIN_PASSWORD
+        sync: false
+
+  - type: web
+    name: spam-share-web
+    env: static
+    rootDir: artifacts/web-app
+    buildCommand: npm install -g pnpm && pnpm install --filter @workspace/web-app && BASE_PATH=/ pnpm --filter @workspace/web-app run build
+    staticPublishPath: ./dist/public
+    envVars:
+      - key: NODE_ENV
+        value: production
+    headers:
+      - path: /*
+        name: Cache-Control
+        value: no-cache
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+
+databases:
+  - name: spam-share-db
+    databaseName: spamshare
+    plan: free

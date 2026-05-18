@@ -1,8 +1,20 @@
 import { Router, type IRouter } from "express";
-import healthRouter from "./health";
+import authRouter from "./auth.js";
+import usersRouter from "./users.js";
+import botsRouter from "./bots.js";
+import dashboardRouter from "./dashboard.js";
+import toolsRouter from "./tools.js";
 
 const router: IRouter = Router();
 
-router.use(healthRouter);
+router.get("/healthz", (_req, res) => {
+  res.json({ status: "ok" });
+});
+
+router.use("/auth", authRouter);
+router.use("/users", usersRouter);
+router.use("/bots", botsRouter);
+router.use("/dashboard", dashboardRouter);
+router.use("/tools", toolsRouter);
 
 export default router;

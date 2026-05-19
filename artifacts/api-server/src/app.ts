@@ -8,6 +8,16 @@ import { initBotManager } from "./lib/botManager.js";
 
 const app: Express = express();
 
+// ─── Global crash shields ─────────────────────────────────────────────────────
+// Prevents the process from dying on any unhandled error.
+// Bots and server keep running even if a single request or handler throws.
+process.on("uncaughtException", (err) => {
+  logger.error({ err }, "Uncaught exception — server kept alive");
+});
+process.on("unhandledRejection", (reason) => {
+  logger.error({ reason }, "Unhandled promise rejection — server kept alive");
+});
+
 // Trust the first hop (Replit's reverse proxy) so req.secure is correct
 // and session cookies with secure:true are actually sent in production.
 app.set("trust proxy", 1);
@@ -17,16 +27,10 @@ app.use(
     logger,
     serializers: {
       req(req) {
-        return {
-          id: req.id,
-          method: req.method,
-          url: req.url?.split("?")[0],
-        };
+        return { id: req.id, method: req.method, url: req.url?.split("?")[0] };
       },
       res(res) {
-        return {
-          statusCode: res.statusCode,
-        };
+        return { statusCode: res.statusCode };
       },
     },
   }),
@@ -56,8 +60,8 @@ app.use(
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-const sessionSecret = process.env.SESSION_SECRET || "premium-tools-secret-key-change-in-prod";
-
+const sessionSecret =
+  process.env.SESSION_SECRET || "premium-tools-secret-key-change-in-prod";
 const isProduction = process.env.NODE_ENV === "production";
 
 app.use(
@@ -69,9 +73,7 @@ app.use(
       secure: isProduction,
       httpOnly: true,
       maxAge: 24 * 60 * 60 * 1000,
-      // Same domain in Replit (path-based routing), lax is correct and avoids
-      // the browser blocking sameSite:"none" on older clients.
-      sameSite: isProduction ? "lax" : "lax",
+      sameSite: "lax",
     },
   }),
 );
@@ -83,32 +85,35 @@ initBotManager().catch((err) => {
   logger.error({ err }, "Failed to initialize bot manager");
 });
 
-// Self-ping keepalive — keeps server alive on free-tier hosts.
-// Runs in all environments so the deployed server also stays alive.
-const SELF_PING_INTERVAL = 4 * 60 * 1000; // 4 minutes
+// ─── Keepalive — runs every 60 seconds on ALL environments ───────────────────
+// Pings both local port AND public domain to keep Replit's container awake.
+// Prevents the process (and all bots inside it) from sleeping.
+const KEEPALIVE_INTERVAL = 60 * 1000; // 60 seconds
 
 function startKeepalive() {
   const port = process.env.PORT || 8080;
+  const localUrl = `http://localhost:${port}/api/healthz`;
 
-  // In production, prefer to ping via the public domain if available.
+  // In production use the public domain; in dev use local only
   const publicDomain = process.env.REPLIT_DOMAINS
     ? process.env.REPLIT_DOMAINS.split(",")[0]?.trim()
     : null;
-
-  const pingUrl = publicDomain
+  const publicUrl = publicDomain
     ? `https://${publicDomain}/api/healthz`
-    : `http://localhost:${port}/api/healthz`;
+    : null;
+
+  const ping = (url: string) =>
+    fetch(url, { signal: AbortSignal.timeout(10_000) }).catch(() => {});
 
   setInterval(() => {
-    fetch(pingUrl)
-      .then(() => logger.debug({ url: pingUrl }, "Keepalive ping OK"))
-      .catch(() => {
-        // Fallback to local if public domain fails
-        fetch(`http://localhost:${port}/api/healthz`).catch(() => {});
-      });
-  }, SELF_PING_INTERVAL);
+    ping(localUrl);
+    if (publicUrl) ping(publicUrl);
+  }, KEEPALIVE_INTERVAL);
 
-  logger.info({ pingUrl, intervalMs: SELF_PING_INTERVAL }, "Keepalive started");
+  logger.info(
+    { localUrl, publicUrl, intervalMs: KEEPALIVE_INTERVAL },
+    "Keepalive started",
+  );
 }
 
 startKeepalive();

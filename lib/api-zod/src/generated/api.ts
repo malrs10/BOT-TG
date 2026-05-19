@@ -190,6 +190,20 @@ export const GetDashboardStatsResponse = zod.object({
 
 
 /**
+ * @summary Broadcast a message to all approved users
+ */
+export const BroadcastMessageBody = zod.object({
+  "message": zod.string()
+})
+
+export const BroadcastMessageResponse = zod.object({
+  "sent": zod.number(),
+  "failed": zod.number(),
+  "total": zod.number()
+})
+
+
+/**
  * @summary List tool execution sessions
  */
 export const ListToolSessionsResponseItem = zod.object({

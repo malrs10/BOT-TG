@@ -12,6 +12,7 @@ import Users from "@/pages/admin/users";
 import Bots from "@/pages/admin/bots";
 import Tools from "@/pages/admin/tools";
 import Settings from "@/pages/admin/settings";
+import Broadcast from "@/pages/admin/broadcast";
 import NotFound from "@/pages/not-found";
 
 const queryClient = new QueryClient();
@@ -58,6 +59,9 @@ function Router() {
       </Route>
       <Route path="/admin/settings">
         {() => <ProtectedRoute component={Settings} />}
+      </Route>
+      <Route path="/admin/broadcast">
+        {() => <ProtectedRoute component={Broadcast} />}
       </Route>
       <Route component={NotFound} />
     </Switch>

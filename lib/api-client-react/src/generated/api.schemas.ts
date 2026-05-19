@@ -93,6 +93,16 @@ export interface ToolSession {
   createdAt: string;
 }
 
+export interface BroadcastInput {
+  message: string;
+}
+
+export interface BroadcastResult {
+  sent: number;
+  failed: number;
+  total: number;
+}
+
 export type ToolExecuteInputToolName = typeof ToolExecuteInputToolName[keyof typeof ToolExecuteInputToolName];
 
 

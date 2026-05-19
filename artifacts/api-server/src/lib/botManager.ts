@@ -8,19 +8,15 @@ import { eq } from "drizzle-orm";
 import { logger } from "./logger.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-// esbuild bundles to dist/index.mjs so __dirname = artifacts/api-server/dist/
-// ../python/ resolves to artifacts/api-server/python/
 const PYTHON_SCRIPT = path.resolve(__dirname, "../python/premium_tools_combined.py");
 const PYTHON_DIR = path.dirname(PYTHON_SCRIPT);
 
-// Build a PATH that guarantees python3 is found
 const PYTHON_PATH_ENV = [
   "/home/runner/workspace/.pythonlibs/bin",
   "/home/runner/.pythonlibs/bin",
   process.env.PATH ?? "",
 ].join(":");
 
-// PYTHONPATH so pip packages installed via Replit's pip are importable
 const PYTHONPATH_ENV = [
   "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages",
   "/home/runner/.pythonlibs/lib/python3.11/site-packages",
@@ -41,12 +37,9 @@ function stripAnsi(str: string): string {
 }
 
 function cleanOutput(str: string): string {
-  return stripAnsi(str)
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  return stripAnsi(str).replace(/\n{3,}/g, "\n\n").trim();
 }
 
-// Send long text in chunks respecting Telegram's 4096 char limit
 async function sendLong(bot: TelegramBot, chatId: number, text: string): Promise<void> {
   const clean = cleanOutput(text);
   if (!clean) return;
@@ -59,10 +52,8 @@ async function sendLong(bot: TelegramBot, chatId: number, text: string): Promise
     try {
       await bot.sendMessage(chatId, "```\n" + trimmed + "\n```", { parse_mode: "Markdown" });
     } catch {
-      try {
-        await bot.sendMessage(chatId, trimmed);
-      } catch (e) {
-        logger.error({ err: e }, "Failed to send message to user");
+      try { await bot.sendMessage(chatId, trimmed); } catch (e) {
+        logger.error({ err: e }, "Failed to send message");
       }
     }
   }
@@ -82,11 +73,9 @@ interface ActiveSession {
   toolName: string;
 }
 
-// Key: chatId — one session per user regardless of which bot they use
 const activeSessions = new Map<number, ActiveSession>();
-
-const SESSION_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes idle
-const FLUSH_DELAY_MS = 600;                 // wait 600ms of silence before flushing
+const SESSION_TIMEOUT_MS = 15 * 60 * 1000;
+const FLUSH_DELAY_MS = 600;
 
 function scheduleFlush(session: ActiveSession) {
   if (session.flushTimer) clearTimeout(session.flushTimer);
@@ -94,9 +83,7 @@ function scheduleFlush(session: ActiveSession) {
     const text = session.buffer;
     session.buffer = "";
     session.flushTimer = null;
-    if (text.trim()) {
-      await sendLong(session.bot, session.chatId, text);
-    }
+    if (text.trim()) await sendLong(session.bot, session.chatId, text);
   }, FLUSH_DELAY_MS);
 }
 
@@ -104,7 +91,6 @@ async function killSession(chatId: number, reason: string) {
   const session = activeSessions.get(chatId);
   if (!session) return;
   if (session.flushTimer) clearTimeout(session.flushTimer);
-  // Flush any remaining buffer before killing
   if (session.buffer.trim()) {
     try { await sendLong(session.bot, session.chatId, session.buffer); } catch {}
   }
@@ -147,15 +133,12 @@ async function startToolSession(
   let sessionId: number | null = null;
   try {
     const [row] = await db.insert(toolSessionsTable).values({
-      telegramId,
-      username,
-      toolName: toolLabel,
-      status: "running",
+      telegramId, username, toolName: toolLabel, status: "running",
     }).returning({ id: toolSessionsTable.id });
     sessionId = row?.id ?? null;
   } catch {}
 
-  logger.info({ script: PYTHON_SCRIPT, tool: toolLabel }, "Spawning Python process via shell");
+  logger.info({ script: PYTHON_SCRIPT, tool: toolLabel }, "Spawning Python process");
 
   const proc = spawn(SHELL, ["-c", `python3 "${PYTHON_SCRIPT}"`], {
     cwd: PYTHON_DIR,
@@ -172,9 +155,7 @@ async function startToolSession(
   });
 
   const session: ActiveSession = {
-    proc,
-    bot,
-    chatId,
+    proc, bot, chatId,
     buffer: "",
     flushTimer: null,
     lastActivity: Date.now(),
@@ -182,11 +163,8 @@ async function startToolSession(
     telegramId,
     toolName: toolLabel,
   };
-
   activeSessions.set(chatId, session);
 
-  // Write the tool choice to stdin after a short delay so Python reads it
-  // from the pipe buffer when it reaches the master_menu input() call
   setTimeout(() => {
     try { proc.stdin.write(toolChoice + "\n"); } catch {}
   }, 1000);
@@ -204,9 +182,7 @@ async function startToolSession(
 
   proc.on("close", async (code) => {
     if (session.flushTimer) clearTimeout(session.flushTimer);
-    if (session.buffer.trim()) {
-      await sendLong(bot, chatId, session.buffer);
-    }
+    if (session.buffer.trim()) await sendLong(bot, chatId, session.buffer);
     if (sessionId) {
       try {
         await db.update(toolSessionsTable)
@@ -215,17 +191,13 @@ async function startToolSession(
       } catch {}
     }
     activeSessions.delete(chatId);
-    try {
-      await bot.sendMessage(chatId, `Tool session ended.\n\nSend /menu to start again.`, getToolMenuOpts());
-    } catch {}
+    try { await bot.sendMessage(chatId, "Tool session ended.\n\nSend /menu to start again.", getToolMenuOpts()); } catch {}
   });
 
   proc.on("error", async (err) => {
     logger.error({ err, telegramId }, "Python process error");
     activeSessions.delete(chatId);
-    try {
-      await bot.sendMessage(chatId, `Error starting tool: ${err.message}\n\nSend /menu to try again.`, getToolMenuOpts());
-    } catch {}
+    try { await bot.sendMessage(chatId, `Error starting tool: ${err.message}\n\nSend /menu to try again.`, getToolMenuOpts()); } catch {}
   });
 }
 
@@ -273,18 +245,24 @@ function getToolMenuOpts(): TelegramBot.SendMessageOptions {
   };
 }
 
-// ─── Bot Manager ──────────────────────────────────────────────────────────────
+// ─── Bot entry ────────────────────────────────────────────────────────────────
 
 interface BotEntry {
-  bot: TelegramBot;
-  name: string;
   token: string;
+  name: string;
+  bot: TelegramBot | null;
   restartTimer: NodeJS.Timeout | null;
+  // Number of consecutive 409s — used to increase backoff
+  conflictCount: number;
+  // Total restart attempts for non-409 errors
   restartAttempts: number;
+  // Whether this entry is intentionally removed
+  removed: boolean;
 }
 
+// ─── Bot Manager ──────────────────────────────────────────────────────────────
+
 class BotManager {
-  // Both maps are kept in sync: token → entry and name → entry
   private byToken: Map<string, BotEntry> = new Map();
   private byName: Map<string, BotEntry> = new Map();
 
@@ -315,21 +293,34 @@ class BotManager {
         logger.error({ err: e }, "Failed to initialize default bot");
       }
     }
+
+    // Start health watchdog after all bots initialized
+    this.startWatchdog();
   }
 
   async addBot(token: string, name: string) {
     if (this.byToken.has(token)) return;
 
     const entry: BotEntry = {
-      bot: null as unknown as TelegramBot,
-      name,
-      token,
+      token, name,
+      bot: null,
       restartTimer: null,
+      conflictCount: 0,
       restartAttempts: 0,
+      removed: false,
     };
 
+    this.byToken.set(token, entry);
+    this.byName.set(name, entry);
+    this.launchBot(entry);
+  }
+
+  private launchBot(entry: BotEntry) {
+    if (entry.removed) return;
+
+    // Always create a fresh TelegramBot instance
     try {
-      const bot = new TelegramBot(token, {
+      const bot = new TelegramBot(entry.token, {
         polling: {
           interval: 300,
           autoStart: true,
@@ -337,60 +328,54 @@ class BotManager {
         },
       });
       entry.bot = bot;
-      this.byToken.set(token, entry);
-      this.byName.set(name, entry);
       this.setupHandlers(entry);
-      logger.info({ botName: name }, "Bot started polling");
+      logger.info({ botName: entry.name }, "Bot started polling");
     } catch (e) {
-      logger.error({ err: e, botName: name }, "Failed to start bot");
+      logger.error({ err: e, botName: entry.name }, "Failed to launch bot — will retry in 10s");
+      this.scheduleRelaunch(entry, 10_000);
     }
+  }
+
+  private scheduleRelaunch(entry: BotEntry, delayMs: number) {
+    if (entry.removed) return;
+    if (entry.restartTimer) return; // already scheduled
+    logger.warn({ botName: entry.name, delayMs }, "Scheduling bot relaunch");
+    entry.restartTimer = setTimeout(() => {
+      entry.restartTimer = null;
+      if (entry.removed) return;
+      // Stop the old instance cleanly before creating a new one
+      if (entry.bot) {
+        try { entry.bot.stopPolling(); } catch {}
+        try { entry.bot.removeAllListeners(); } catch {}
+        entry.bot = null;
+      }
+      this.launchBot(entry);
+    }, delayMs);
   }
 
   async removeBot(token: string) {
     const entry = this.byToken.get(token);
-    if (entry) {
-      if (entry.restartTimer) clearTimeout(entry.restartTimer);
+    if (!entry) return;
+    entry.removed = true;
+    if (entry.restartTimer) { clearTimeout(entry.restartTimer); entry.restartTimer = null; }
+    if (entry.bot) {
       try { await entry.bot.stopPolling(); } catch {}
-      this.byToken.delete(token);
-      this.byName.delete(entry.name);
+      try { entry.bot.removeAllListeners(); } catch {}
     }
-  }
-
-  private scheduleRestart(entry: BotEntry) {
-    if (entry.restartTimer) return; // already scheduled
-    const delay = Math.min(5000 * Math.pow(2, entry.restartAttempts), 5 * 60 * 1000); // max 5 min
-    entry.restartAttempts++;
-    logger.warn({ botName: entry.name, delayMs: delay, attempt: entry.restartAttempts }, "Scheduling bot restart");
-    entry.restartTimer = setTimeout(async () => {
-      entry.restartTimer = null;
-      if (!this.byToken.has(entry.token)) return; // was removed by admin
-      try {
-        await entry.bot.stopPolling();
-      } catch {}
-      try {
-        const bot = new TelegramBot(entry.token, {
-          polling: {
-            interval: 300,
-            autoStart: true,
-            params: { timeout: 10 },
-          },
-        });
-        entry.bot = bot;
-        // Update the reference in the entry stored in maps (same object)
-        this.setupHandlers(entry);
-        entry.restartAttempts = 0;
-        logger.info({ botName: entry.name }, "Bot restarted successfully");
-      } catch (e) {
-        logger.error({ err: e, botName: entry.name }, "Bot restart failed, will retry");
-        this.scheduleRestart(entry);
-      }
-    }, delay);
+    this.byToken.delete(token);
+    this.byName.delete(entry.name);
   }
 
   private setupHandlers(entry: BotEntry) {
-    const { bot, name: botName } = entry;
+    const bot = entry.bot!;
+    const botName = entry.name;
 
     bot.on("message", async (msg) => {
+      if (entry.removed) return;
+      // Successful message — reset conflict/restart counters
+      entry.conflictCount = 0;
+      entry.restartAttempts = 0;
+
       const chatId = msg.chat.id;
       const telegramId = String(msg.from?.id || chatId);
       const username = msg.from?.username || null;
@@ -398,16 +383,11 @@ class BotManager {
       const lastName = msg.from?.last_name || null;
       const text = (msg.text || "").trim();
 
-      // Reset restart counter on successful message
-      entry.restartAttempts = 0;
-
       try {
-        // /stop and /cancel — always handled first, kill active session
+        // /stop or /cancel — kill active session
         if (
-          text === "/stop" ||
-          text === "/cancel" ||
-          text.toLowerCase() === "stop" ||
-          text.toLowerCase() === "cancel"
+          text === "/stop" || text === "/cancel" ||
+          text.toLowerCase() === "stop" || text.toLowerCase() === "cancel"
         ) {
           if (activeSessions.has(chatId)) {
             await killSession(chatId, "Stopped by user");
@@ -417,7 +397,7 @@ class BotManager {
           return;
         }
 
-        // Active session — forward anything except /start and /menu to Python stdin
+        // Active session — forward input to Python stdin
         const existingSession = activeSessions.get(chatId);
         if (existingSession && text !== "/start" && text !== "/menu") {
           existingSession.lastActivity = Date.now();
@@ -431,19 +411,13 @@ class BotManager {
         }
 
         // Look up or register user
-        const existing = await db
-          .select()
-          .from(telegramUsersTable)
+        const existing = await db.select().from(telegramUsersTable)
           .where(eq(telegramUsersTable.telegramId, telegramId));
 
         if (existing.length === 0) {
           await db.insert(telegramUsersTable).values({
-            telegramId,
-            username,
-            firstName,
-            lastName,
-            status: "pending",
-            botName,
+            telegramId, username, firstName, lastName,
+            status: "pending", botName,
           });
           await bot.sendMessage(chatId, WELCOME_PENDING, { parse_mode: "Markdown" });
           return;
@@ -451,7 +425,6 @@ class BotManager {
 
         const user = existing[0];
 
-        // Silently update profile info if changed
         if (user.username !== username || user.firstName !== firstName) {
           await db.update(telegramUsersTable)
             .set({ username, firstName, lastName })
@@ -470,15 +443,10 @@ class BotManager {
 
         // ── Approved user ──
         if (text === "/start" || text === "/menu") {
-          await bot.sendMessage(
-            chatId,
-            "*Premium Tools Panel*\n\nSelect a tool to launch:",
-            getToolMenuOpts()
-          );
+          await bot.sendMessage(chatId, "*Premium Tools Panel*\n\nSelect a tool to launch:", getToolMenuOpts());
           return;
         }
 
-        // Tool selection
         const c = text.toLowerCase();
         if (c === "1" || c.startsWith("1 -") || c.includes("spam")) {
           await startToolSession(bot, chatId, telegramId, username, "1", "Spam Share");
@@ -495,74 +463,152 @@ class BotManager {
     });
 
     bot.on("polling_error", (err: any) => {
-      const is409 = err?.code === "ETELEGRAM" && err?.response?.statusCode === 409;
+      if (entry.removed) return;
+
+      const statusCode = err?.response?.statusCode ?? err?.code;
+      const is409 = statusCode === 409;
+
       if (is409) {
-        // 409 = another instance of the same bot is already polling (e.g. dev + prod running together).
-        // Back off and let the other instance win; we'll retry in case it stops.
-        logger.warn({ botName }, "Bot 409 conflict — another instance running, will retry in 60s");
-        if (!entry.restartTimer) {
-          entry.restartTimer = setTimeout(async () => {
-            entry.restartTimer = null;
-            if (!this.byToken.has(entry.token)) return;
-            try { await entry.bot.stopPolling(); } catch {}
-            try { await entry.bot.startPolling(); } catch {}
-          }, 60 * 1000);
+        entry.conflictCount++;
+        // Backoff: 15s, 30s, 60s, 120s ... max 5 min
+        const delay = Math.min(15_000 * Math.pow(2, entry.conflictCount - 1), 5 * 60 * 1000);
+        logger.warn({ botName, conflictCount: entry.conflictCount, delayMs: delay },
+          "Bot 409 conflict — stopping and retrying after delay");
+
+        // IMMEDIATELY stop polling to stop the spam
+        if (entry.bot) {
+          try { entry.bot.stopPolling(); } catch {}
+          try { entry.bot.removeAllListeners(); } catch {}
+          entry.bot = null;
         }
+        this.scheduleRelaunch(entry, delay);
       } else {
-        logger.error({ err, botName }, "Bot polling error — scheduling restart");
-        this.scheduleRestart(entry);
+        entry.restartAttempts++;
+        const delay = Math.min(5_000 * Math.pow(2, entry.restartAttempts - 1), 5 * 60 * 1000);
+        logger.error({ err, botName, attempt: entry.restartAttempts, delayMs: delay }, "Bot polling error — restarting");
+
+        if (entry.bot) {
+          try { entry.bot.stopPolling(); } catch {}
+          try { entry.bot.removeAllListeners(); } catch {}
+          entry.bot = null;
+        }
+        this.scheduleRelaunch(entry, delay);
       }
     });
 
     bot.on("error", (err) => {
-      logger.error({ err, botName }, "Bot error");
+      if (entry.removed) return;
+      logger.error({ err, botName }, "Bot general error");
     });
   }
 
-  // Send approval notification via the exact bot the user came from.
-  // Falls back to trying all bots if the original bot isn't found.
+  // ── Health watchdog ─────────────────────────────────────────────────────────
+  // Every 30 seconds: for each registered (non-removed) bot, check if it's
+  // actually polling. If not and there's no restart already scheduled, force a relaunch.
+  private startWatchdog() {
+    setInterval(() => {
+      for (const [, entry] of this.byToken) {
+        if (entry.removed) continue;
+        if (entry.restartTimer) continue; // already scheduled, leave it
+        const polling = entry.bot ? (entry.bot as any).isPolling() : false;
+        if (!polling) {
+          logger.warn({ botName: entry.name }, "Watchdog: bot not polling — force relaunch");
+          entry.restartAttempts = 0;
+          this.scheduleRelaunch(entry, 1_000);
+        }
+      }
+    }, 30_000);
+  }
+
+  // ── Notify ──────────────────────────────────────────────────────────────────
+
   async notifyUserApproved(telegramId: string, userBotName?: string | null) {
     const chatIdNum = parseInt(telegramId);
     if (isNaN(chatIdNum)) return;
-
-    // Try the specific bot first
     if (userBotName) {
       const entry = this.byName.get(userBotName);
-      if (entry) {
-        try {
-          await entry.bot.sendMessage(chatIdNum, APPROVED_NOTIF, { parse_mode: "Markdown" });
-          return;
-        } catch {}
+      if (entry?.bot) {
+        try { await entry.bot.sendMessage(chatIdNum, APPROVED_NOTIF, { parse_mode: "Markdown" }); return; } catch {}
       }
     }
-    // Fallback: try any active bot
     for (const [, entry] of this.byToken) {
-      try {
-        await entry.bot.sendMessage(chatIdNum, APPROVED_NOTIF, { parse_mode: "Markdown" });
-        return;
-      } catch {}
+      if (!entry.bot) continue;
+      try { await entry.bot.sendMessage(chatIdNum, APPROVED_NOTIF, { parse_mode: "Markdown" }); return; } catch {}
     }
   }
 
   async notifyUserRejected(telegramId: string, userBotName?: string | null) {
     const chatIdNum = parseInt(telegramId);
     if (isNaN(chatIdNum)) return;
-
     if (userBotName) {
       const entry = this.byName.get(userBotName);
-      if (entry) {
-        try {
-          await entry.bot.sendMessage(chatIdNum, REJECTED_NOTIF, { parse_mode: "Markdown" });
-          return;
-        } catch {}
+      if (entry?.bot) {
+        try { await entry.bot.sendMessage(chatIdNum, REJECTED_NOTIF, { parse_mode: "Markdown" }); return; } catch {}
       }
     }
     for (const [, entry] of this.byToken) {
-      try {
-        await entry.bot.sendMessage(chatIdNum, REJECTED_NOTIF, { parse_mode: "Markdown" });
-        return;
-      } catch {}
+      if (!entry.bot) continue;
+      try { await entry.bot.sendMessage(chatIdNum, REJECTED_NOTIF, { parse_mode: "Markdown" }); return; } catch {}
     }
+  }
+
+  // ── Broadcast ────────────────────────────────────────────────────────────────
+  // Sends a message to all approved users, using each user's registered bot.
+  // Returns { sent, failed } counts.
+  async broadcast(message: string): Promise<{ sent: number; failed: number }> {
+    const approvedUsers = await db.select().from(telegramUsersTable)
+      .where(eq(telegramUsersTable.status, "approved"));
+
+    let sent = 0;
+    let failed = 0;
+
+    for (const user of approvedUsers) {
+      const chatIdNum = parseInt(user.telegramId);
+      if (isNaN(chatIdNum)) { failed++; continue; }
+
+      let delivered = false;
+
+      // Try the user's registered bot first
+      if (user.botName) {
+        const entry = this.byName.get(user.botName);
+        if (entry?.bot) {
+          try {
+            await entry.bot.sendMessage(chatIdNum, message, { parse_mode: "Markdown" });
+            delivered = true;
+          } catch {}
+        }
+      }
+
+      // Fallback: try any active bot
+      if (!delivered) {
+        for (const [, entry] of this.byToken) {
+          if (!entry.bot) continue;
+          try {
+            await entry.bot.sendMessage(chatIdNum, message, { parse_mode: "Markdown" });
+            delivered = true;
+            break;
+          } catch {}
+        }
+      }
+
+      if (delivered) sent++; else failed++;
+    }
+
+    logger.info({ sent, failed, total: approvedUsers.length }, "Broadcast complete");
+    return { sent, failed };
+  }
+
+  // ── Status ──────────────────────────────────────────────────────────────────
+  getBotStatus(): Array<{ name: string; polling: boolean; conflictCount: number }> {
+    const result = [];
+    for (const [, entry] of this.byToken) {
+      result.push({
+        name: entry.name,
+        polling: entry.bot ? (entry.bot as any).isPolling() : false,
+        conflictCount: entry.conflictCount,
+      });
+    }
+    return result;
   }
 }
 

@@ -254,6 +254,25 @@ paths:
               schema:
                 $ref: "#/components/schemas/DashboardStats"
 
+  /broadcast:
+    post:
+      operationId: broadcastMessage
+      tags: [users]
+      summary: Broadcast a message to all approved users
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BroadcastInput"
+      responses:
+        "200":
+          description: Broadcast result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BroadcastResult"
+
   /tools/sessions:
     get:
       operationId: listToolSessions
@@ -408,6 +427,24 @@ components:
           enum: [running, completed, failed]
         createdAt:
           type: string
+
+    BroadcastInput:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+
+    BroadcastResult:
+      type: object
+      required: [sent, failed, total]
+      properties:
+        sent:
+          type: integer
+        failed:
+          type: integer
+        total:
+          type: integer
 
     ToolExecuteInput:
       type: object

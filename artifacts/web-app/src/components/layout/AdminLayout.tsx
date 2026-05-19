@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { Link, useLocation } from "wouter";
-import { LayoutDashboard, Users, Bot, Wrench, Settings, Menu, LogOut } from "lucide-react";
+import { LayoutDashboard, Users, Bot, Wrench, Settings, Menu, LogOut, Send } from "lucide-react";
 import { useAdminLogout, useGetMe } from "@workspace/api-client-react";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,7 @@ const navItems = [
   { href: "/admin/users", icon: Users, label: "Users" },
   { href: "/admin/bots", icon: Bot, label: "Bots" },
   { href: "/admin/tools", icon: Wrench, label: "Tool Sessions" },
+  { href: "/admin/broadcast", icon: Send, label: "Broadcast" },
   { href: "/admin/settings", icon: Settings, label: "Settings" },
 ];
 

@@ -23,6 +23,8 @@ import type {
   AdminInfo,
   AuthResponse,
   BotInput,
+  BroadcastInput,
+  BroadcastResult,
   DashboardStats,
   HealthStatus,
   ListUsersParams,
@@ -1075,6 +1077,77 @@ export function useGetDashboardStats<TData = Awaited<ReturnType<typeof getDashbo
 
 
 
+
+export const getBroadcastMessageUrl = () => {
+
+
+
+
+  return `/api/broadcast`
+}
+
+/**
+ * @summary Broadcast a message to all approved users
+ */
+export const broadcastMessage = async (broadcastInput: BroadcastInput, options?: RequestInit): Promise<BroadcastResult> => {
+
+  return customFetch<BroadcastResult>(getBroadcastMessageUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      broadcastInput,)
+  }
+);}
+
+
+
+
+export const getBroadcastMessageMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof broadcastMessage>>, TError,{data: BodyType<BroadcastInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof broadcastMessage>>, TError,{data: BodyType<BroadcastInput>}, TContext> => {
+
+const mutationKey = ['broadcastMessage'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof broadcastMessage>>, {data: BodyType<BroadcastInput>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  broadcastMessage(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type BroadcastMessageMutationResult = NonNullable<Awaited<ReturnType<typeof broadcastMessage>>>
+    export type BroadcastMessageMutationBody = BodyType<BroadcastInput>
+    export type BroadcastMessageMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Broadcast a message to all approved users
+ */
+export const useBroadcastMessage = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof broadcastMessage>>, TError,{data: BodyType<BroadcastInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof broadcastMessage>>,
+        TError,
+        {data: BodyType<BroadcastInput>},
+        TContext
+      > => {
+      return useMutation(getBroadcastMessageMutationOptions(options));
+    }
 
 export const getListToolSessionsUrl = () => {
 
